@@ -1,0 +1,25 @@
+# Signing keys and local credentials — NEVER publish
+*.jks
+*.keystore
+*.pem
+*.key
+*.p12
+*.env
+*.token
+debug.jks
+
+# Build output and installable artifacts (released separately)
+*.apk
+*.aab
+*.apks
+*.idsig
+app/build/
+output/
+tests/build/
+
+# Local workspace / editor / tool state
+.factory/
+opencode.json
+meta.json
+*.pyc
+__pycache__/
