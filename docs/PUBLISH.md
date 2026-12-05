@@ -31,7 +31,9 @@
 - محتویات APK بررسی شد: ۱۱ ورودی شامل `AndroidManifest.xml`، `classes.dex`،
   `resources.arsc`، ۵ فایل WAV و امضاهای `META-INF`. **هیچ فایل `.jks`/کلید خصوصی یا داده محرمانهای داخل APK وجود ندارد.**
 - گواهی امضا در `META-INF` عمومی است و کلید خصوصی در APK قرار ندارد.
-- انتشار APK بهعنوان GitHub Release مشروط به موفقیت عملیات شبکه است؛ در غیر این صورت BLOCKED اعلام میشود.
+- انتشار APK بهعنوان GitHub Release انجام شد:
+  https://github.com/mahditak-coder/royal-chess-3d/releases/tag/v1.0.0
+- فایل APK وارد مخزن Git نشده و فقط بهعنوانRelease Asset بارگذاری شده است.
 
 ## مجوز داراییها
 
