@@ -20,7 +20,7 @@ aapt2 link -o "$BUILD/base.apk" -I "$AJAR" \
   --manifest "$SRC/AndroidManifest.xml" \
   --java "$BUILD/gen" "$BUILD/res/compiled.zip" \
   --min-sdk-version 21 --target-sdk-version 35 \
-  --version-code 1 --version-name 1.0
+  --version-code 2 --version-name 1.1.0
 
 echo "[3/6] javac"
 find "$SRC/java" "$BUILD/gen" -name '*.java' > "$BUILD/sources.txt"

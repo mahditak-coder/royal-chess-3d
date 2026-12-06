@@ -5,8 +5,8 @@ import android.opengl.Matrix;
 /** Procedural mesh generation: no external models, textures or licensed assets. */
 public final class Geometry {
     public static final class Mesh {
-        public float[] pos, normal, uv;
-        public short[] index;
+        public final float[] pos, normal, uv;
+        public final short[] index;
         Mesh(float[] p, float[] n, float[] u, short[] i) { pos = p; normal = n; uv = u; index = i; }
     }
 
@@ -14,7 +14,7 @@ public final class Geometry {
 
     private static float[] arr(int n) { return new float[n]; }
 
-    /** Surface of revolution around the Y axis from a profile of {radius, y}. */
+    /** Surface of revolution around Y from a {radius, y} profile. */
     public static Mesh lathe(float[][] profile, int sides) {
         int rings = profile.length;
         int verts = rings * (sides + 1);
@@ -73,9 +73,9 @@ public final class Geometry {
                 uv[(f * 4 + v) * 2] = (v == 1 || v == 2) ? 1 : 0;
                 uv[(f * 4 + v) * 2 + 1] = (v >= 2) ? 1 : 0;
             }
-            int s = f * 4;
-            idx[o++] = (short) s; idx[o++] = (short) (s + 1); idx[o++] = (short) (s + 2);
-            idx[o++] = (short) s; idx[o++] = (short) (s + 2); idx[o++] = (short) (s + 3);
+            int st = f * 4;
+            idx[o++] = (short) st; idx[o++] = (short) (st + 1); idx[o++] = (short) (st + 2);
+            idx[o++] = (short) st; idx[o++] = (short) (st + 2); idx[o++] = (short) (st + 3);
         }
         return new Mesh(p, n, uv, idx);
     }
@@ -132,46 +132,60 @@ public final class Geometry {
         return new Mesh(p, n, uv, idx);
     }
 
+    /** Bevelled foot and collar shared by all pieces. */
     private static Mesh base(int sides, float height) {
         return lathe(new float[][] {
-            {0,0}, {0.26f,0}, {0.31f,0.035f}, {0.30f,0.08f},
-            {0.19f,0.13f}, {0.155f,0.18f}, {0.145f,height}
+            {0,0}, {0.27f,0}, {0.33f,0.025f}, {0.34f,0.055f}, {0.31f,0.085f},
+            {0.22f,0.12f}, {0.18f,0.16f}, {0.165f,0.22f}, {0.16f,height - 0.03f}, {0.19f,height}
         }, sides);
     }
 
-    /** Builds the six piece meshes; index 0 is unused (PAWN=1 ... KING=6). */
+    /** index 0 unused; PAWN=1 ... KING=6 */
     public static Mesh[] buildPieces(int quality) {
-        int s = quality == 0 ? 12 : 20;
+        int s = quality == 0 ? 14 : 24;
         Mesh[] out = new Mesh[7];
-        out[1] = merge(base(s, 0.44f), placed(sphere(0.155f, s), 0, 0.46f, 0, 0, 0, 1f));
-        out[2] = merge(base(s, 0.55f),
-                placed(sphere(0.20f, s), 0, 0.63f, 0, 0, 0, 1f),
-                placed(box(0.20f, 0.30f, 0.17f), 0, 0.82f, 0.07f, -22, 0, 1f),
-                placed(box(0.17f, 0.12f, 0.25f), 0, 0.88f, 0.24f, 0, 0, 1f),
-                placed(box(0.06f, 0.10f, 0.06f), -0.08f, 1.00f, 0.02f, -22, 0, 1f),
-                placed(box(0.06f, 0.10f, 0.06f), 0.08f, 1.00f, 0.02f, -22, 0, 1f));
-        out[3] = merge(base(s, 0.58f),
-                lathe(new float[][] {{0.16f,0.56f},{0.24f,0.68f},{0.19f,0.85f},{0.10f,1.0f},{0,1.08f}}, s),
-                placed(sphere(0.07f, s), 0, 1.10f, 0, 0, 0, 1f));
-        out[4] = merge(base(s, 0.70f),
-                lathe(new float[][] {{0.15f,0.68f},{0.26f,0.76f},{0.30f,0.90f},{0.28f,1.0f}}, s),
-                placed(box(0.12f, 0.14f, 0.12f), 0.22f, 1.02f, 0.22f, 0, 45, 1f),
-                placed(box(0.12f, 0.14f, 0.12f), -0.22f, 1.02f, 0.22f, 0, 45, 1f),
-                placed(box(0.12f, 0.14f, 0.12f), 0.22f, 1.02f, -0.22f, 0, 45, 1f),
-                placed(box(0.12f, 0.14f, 0.12f), -0.22f, 1.02f, -0.22f, 0, 45, 1f));
-        Mesh queen = merge(base(s, 0.76f),
-                lathe(new float[][] {{0.16f,0.74f},{0.25f,0.84f},{0.22f,0.94f},{0.30f,1.06f},{0.12f,1.12f}}, s),
-                placed(sphere(0.07f, s), 0, 1.20f, 0, 0, 0, 1f));
+
+        out[1] = merge(base(s, 0.42f),
+                lathe(new float[][] {{0.16f,0.40f},{0.11f,0.50f},{0.17f,0.58f}}, s),
+                placed(sphere(0.16f, s), 0, 0.67f, 0, 0, 0, 1f));
+
+        out[2] = merge(base(s, 0.56f),
+                lathe(new float[][] {{0.17f,0.54f},{0.21f,0.70f},{0.17f,0.82f}}, s),
+                placed(box(0.25f,0.34f,0.22f), 0, 0.97f, 0.07f, -26, 0, 1f),
+                placed(box(0.20f,0.14f,0.31f), 0, 1.03f, 0.28f, -8, 0, 1f),
+                placed(box(0.07f,0.13f,0.07f), -0.10f, 1.14f, 0.04f, -26, 0, 1f),
+                placed(box(0.07f,0.13f,0.07f),  0.10f, 1.14f, 0.04f, -26, 0, 1f),
+                placed(box(0.10f,0.10f,0.26f), 0, 0.96f, -0.16f, -35, 0, 1f));
+
+        out[3] = merge(base(s, 0.62f),
+                lathe(new float[][] {{0.16f,0.60f},{0.24f,0.72f},{0.20f,0.84f},{0.27f,0.96f},{0.12f,1.10f},{0,1.20f}}, s),
+                placed(sphere(0.075f, s), 0, 1.22f, 0, 0, 0, 1f));
+
+        Mesh rook = merge(base(s, 0.76f),
+                lathe(new float[][] {{0.17f,0.74f},{0.21f,0.88f},{0.28f,0.98f},{0.32f,1.05f},{0.32f,1.18f}}, s));
         for (int i = 0; i < 6; i++) {
-            float a = (float) (2 * Math.PI * i / 6);
-            queen = merge(queen, placed(sphere(0.055f, s),
-                    (float) (0.25 * Math.cos(a)), 1.10f, (float) (0.25 * Math.sin(a)), 0, 0, 1f));
+            double a = 2 * Math.PI * i / 6;
+            rook = merge(rook, placed(box(0.13f,0.15f,0.13f),
+                    (float) (0.245 * Math.cos(a)), 1.23f, (float) (0.245 * Math.sin(a)), 0, 0, 1f));
+        }
+        out[4] = rook;
+
+        Mesh queen = merge(base(s, 0.74f),
+                lathe(new float[][] {{0.17f,0.72f},{0.24f,0.84f},{0.21f,0.96f},{0.29f,1.06f},{0.15f,1.12f}}, s),
+                placed(sphere(0.10f, s), 0, 1.22f, 0, 0, 0, 1f));
+        for (int i = 0; i < 8; i++) {
+            double a = 2 * Math.PI * i / 8;
+            queen = merge(queen, placed(sphere(0.065f, s),
+                    (float) (0.26 * Math.cos(a)), 1.16f, (float) (0.26 * Math.sin(a)), 0, 0, 1f));
         }
         out[5] = queen;
-        out[6] = merge(base(s, 0.82f),
-                lathe(new float[][] {{0.17f,0.80f},{0.26f,0.92f},{0.23f,1.08f},{0.16f,1.15f}}, s),
-                placed(box(0.10f, 0.34f, 0.10f), 0, 1.30f, 0, 0, 0, 1f),
-                placed(box(0.26f, 0.10f, 0.10f), 0, 1.34f, 0, 0, 0, 1f));
+
+        out[6] = merge(base(s, 0.80f),
+                lathe(new float[][] {{0.18f,0.78f},{0.26f,0.92f},{0.23f,1.08f},{0.28f,1.18f},{0.19f,1.24f}}, s),
+                lathe(new float[][] {{0.22f,1.22f},{0.27f,1.30f},{0.16f,1.34f}}, s),
+                placed(box(0.10f,0.32f,0.10f), 0, 1.50f, 0, 0, 0, 1f),
+                placed(box(0.26f,0.10f,0.10f), 0, 1.54f, 0, 0, 0, 1f));
+
         return out;
     }
 
@@ -179,10 +193,14 @@ public final class Geometry {
         return placed(box(1f, thickness, 1f), 0, top - thickness / 2, 0, 0, 0, 1f);
     }
 
-    public static Mesh shadowMesh() {
-        float[] p = {-0.46f,0.002f,-0.46f, 0.46f,0.002f,-0.46f, 0.46f,0.002f,0.46f, -0.46f,0.002f,0.46f};
+    /** Horizontal quad with 0..1 UV, used for shadows and text labels. */
+    public static Mesh quadMesh(float size, float y) {
+        float h = size / 2;
+        float[] p = {-h,y,-h, h,y,-h, h,y,h, -h,y,h};
         float[] n = {0,1,0, 0,1,0, 0,1,0, 0,1,0};
         float[] uv = {0,0, 1,0, 1,1, 0,1};
         return new Mesh(p, n, uv, new short[]{0,1,2, 0,2,3});
     }
+
+    public static Mesh shadowMesh() { return quadMesh(0.92f, 0.002f); }
 }

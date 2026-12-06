@@ -1,12 +1,12 @@
 package com.royalchess.gfx;
 
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
 import android.opengl.GLES20;
-import android.opengl.GLES10;
 import android.opengl.GLSurfaceView;
 import android.opengl.Matrix;
-
-import javax.microedition.khronos.egl.EGLConfig;
-import javax.microedition.khronos.opengles.GL10;
 
 import com.royalchess.engine.Move;
 import com.royalchess.engine.Position;
@@ -14,9 +14,10 @@ import com.royalchess.gfx.Geometry.Mesh;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
 
-/** OpenGL ES 2.0 renderer: board, pieces, lighting, shadows, animations, free camera. */
+/** OpenGL ES 2.0 renderer: bevelled board, detailed pieces, textures, lighting, shadows. */
 public class GlRenderer implements GLSurfaceView.Renderer {
     private static final String VS =
         "attribute vec3 aPosition; attribute vec3 aNormal; attribute vec2 aUV;" +
@@ -29,19 +30,24 @@ public class GlRenderer implements GLSurfaceView.Renderer {
     private static final String FS =
         "precision mediump float;" +
         "varying vec3 vNormal, vWorld; varying vec2 vUV;" +
-        "uniform vec3 uColor, uCam, uLight;" +
-        "uniform float uAlpha, uShadow, uSpec, uShine;" +
-        "void main(){ if(uShadow > 0.5){ float d = length(vUV - vec2(0.5))*2.0;" +
-        " float a = smoothstep(1.0, 0.05, d) * uAlpha; gl_FragColor = vec4(0.0,0.0,0.0,a); return; }" +
-        " vec3 N=normalize(vNormal), L=normalize(uLight), V=normalize(uCam-vWorld);" +
-        " float diff=max(dot(N,L),0.0); vec3 H=normalize(L+V);" +
+        "uniform vec3 uColor, uCam, uLight, uFill;" +
+        "uniform float uAlpha, uShadow, uSpec, uShine, uUseTex;" +
+        "uniform sampler2D uTex;" +
+        "void main(){" +
+        " if(uShadow > 0.5){ float d = length(vUV - vec2(0.5))*2.0;" +
+        " float a = (1.0 - smoothstep(0.12, 1.0, d)) * uAlpha;" +
+        " gl_FragColor = vec4(0.0,0.0,0.0,a); return; }" +
+        " vec4 base = uColor; if(uUseTex > 0.5) base *= texture2D(uTex, vUV);" +
+        " vec3 N=normalize(vNormal), V=normalize(uCam-vWorld);" +
+        " vec3 L=normalize(uLight), F=normalize(uFill);" +
+        " float dk=max(dot(N,L),0.0), df=max(dot(N,F),0.0);" +
+        " vec3 H=normalize(L+V);" +
         " float spec=pow(max(dot(N,H),0.0), uShine)*uSpec;" +
-        " vec3 c=uColor*(0.32+0.68*diff)+vec3(spec);" +
-        " gl_FragColor=vec4(c,uAlpha); }";
+        " float rim=pow(1.0-max(dot(N,V),0.0),3.0)*0.22;" +
+        " vec3 c=base.rgb*(0.30+0.62*dk+0.16*df+rim)+vec3(spec);" +
+        " gl_FragColor=vec4(c, base.a*uAlpha); }";
 
-    private static final class Gpu {
-        int vb, nb, ub, ib, count;
-    }
+    private static final class Gpu { int vb, nb, ub, ib, count; }
     private static final class Anim {
         int from, to, piece, captured, capSq, promo;
         int rookFrom = -1, rookTo = -1;
@@ -52,12 +58,22 @@ public class GlRenderer implements GLSurfaceView.Renderer {
     private final Runnable requestFrame;
     private int program;
     private int aPos, aNormal, aUV;
-    private int uProj, uView, uModel, uColor, uCam, uLight, uAlpha, uShadow, uSpec, uShine;
+    private int uProj, uView, uModel, uColor, uCam, uLight, uFill, uAlpha;
+    private int uShadow, uSpec, uShine, uUseTex, uTex;
+
     private Gpu[] pieces;
-    private Gpu squaresLight, squaresDark, base, frame, floor, shadow, highlight, hint, select;
+    private Gpu squares, base, frame, floor, shadow, quad;
+    private final Gpu[] owned = new Gpu[32];
+    private int ownedCount = 0;
+    private final int[] ownedTex = new int[64];
+    private int ownedTexCount = 0;
+    private int lightTex = -1, darkTex = -1;
+    private final int[] fileLabels = new int[8], rankLabels = new int[8];
+
     private final int[] board = new int[128];
     private final float[] proj = new float[16], view = new float[16], vp = new float[16], invVP = new float[16];
-    private final float[] eye = new float[3];
+    private final float[] eye = new float[3], modelScratch = new float[16], vec4 = new float[4];
+    private final float[] pickNear = new float[4], pickFar = new float[4];
     private int viewW = 1, viewH = 1;
     private int selected = -1, lastFrom = -1, lastTo = -1;
     private int[] hints = new int[0];
@@ -65,24 +81,23 @@ public class GlRenderer implements GLSurfaceView.Renderer {
     private float azimuth = 0f, elevation = 0.66f, distance = 12f;
     private float targetAz = 0f, targetEl = 0.66f, targetDist = 12f;
     private boolean shadows = true, cameraMoving = false;
-    private int quality = 1, builtQuality = -1, theme = 0, pieceSet = 0;
+    private int quality = 1, builtQuality = -1, theme = 0, builtTheme = -1, pieceSet = 0;
 
     private static final float[][] THEMES = {
-        {0.80f,0.64f,0.42f, 0.33f,0.21f,0.12f, 0.20f,0.11f,0.06f, 0.045f,0.04f,0.035f},
-        {0.88f,0.87f,0.83f, 0.22f,0.26f,0.32f, 0.11f,0.13f,0.17f, 0.04f,0.05f,0.07f},
-        {0.18f,0.34f,0.42f, 0.05f,0.11f,0.17f, 0.02f,0.05f,0.08f, 0.01f,0.02f,0.03f}
+        {0.82f,0.66f,0.44f, 0.34f,0.22f,0.13f, 0.24f,0.14f,0.08f, 0.045f,0.04f,0.035f},
+        {0.90f,0.89f,0.85f, 0.24f,0.28f,0.34f, 0.13f,0.15f,0.19f, 0.05f,0.06f,0.08f},
+        {0.86f,0.74f,0.46f, 0.24f,0.18f,0.11f, 0.16f,0.11f,0.06f, 0.03f,0.03f,0.04f}
     };
     private static final float[][] SETS = {
-        {0.94f,0.90f,0.79f, 0.17f,0.14f,0.12f},
-        {0.91f,0.93f,0.96f, 0.07f,0.08f,0.11f},
-        {0.96f,0.81f,0.46f, 0.46f,0.13f,0.10f}
+        {0.95f,0.91f,0.80f, 0.20f,0.16f,0.13f},
+        {0.93f,0.94f,0.97f, 0.09f,0.10f,0.13f},
+        {0.98f,0.83f,0.48f, 0.42f,0.13f,0.09f}
     };
+    private static final float WHITE[] = {1f,1f,1f};
 
     public GlRenderer(Runnable requestFrame) { this.requestFrame = requestFrame; }
 
-    public void setPosition(Position p) {
-        System.arraycopy(p.board, 0, board, 0, 128);
-    }
+    public void setPosition(Position p) { System.arraycopy(p.board, 0, board, 0, 128); }
     public void setSelected(int sq) { selected = sq; }
     public void setHints(int[] sqs) { hints = sqs == null ? new int[0] : sqs; }
     public void setLastMove(int from, int to) { lastFrom = from; lastTo = to; }
@@ -93,13 +108,13 @@ public class GlRenderer implements GLSurfaceView.Renderer {
     public void setView(int preset) {
         if (preset == 0) { targetAz = 0; targetEl = 1.45f; targetDist = 13f; }
         else if (preset == 1) { targetAz = 0.35f; targetEl = 0.66f; targetDist = 12f; }
-        else { targetAz = 0f; targetEl = 0.32f; targetDist = 8.5f; }
+        else { targetAz = 0f; targetEl = 0.34f; targetDist = 8.5f; }
     }
     public void rotate(float dx, float dy) {
         targetAz -= dx * 0.008f;
-        targetEl = clamp(targetEl + dy * 0.006f, 0.10f, 1.52f);
+        targetEl = clamp(targetEl + dy * 0.006f, 0.14f, 1.50f);
     }
-    public void zoom(float factor) { targetDist = clamp(targetDist * factor, 5.5f, 19f); }
+    public void zoom(float factor) { targetDist = clamp(targetDist * factor, 6f, 18f); }
     private static float clamp(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
     public void animate(Move m) {
@@ -122,9 +137,12 @@ public class GlRenderer implements GLSurfaceView.Renderer {
     }
     public boolean isBusy() { return anim != null || cameraMoving; }
 
-    @Override public void onSurfaceCreated(GL10 gl, EGLConfig config) {
+    @Override public void onSurfaceCreated(javax.microedition.khronos.opengles.GL10 gl,
+                                            javax.microedition.khronos.egl.EGLConfig config) {
         GLES20.glClearColor(0.02f, 0.025f, 0.035f, 1f);
         GLES20.glEnable(GLES20.GL_DEPTH_TEST);
+        ownedCount = 0; ownedTexCount = 0;
+        builtQuality = -1; builtTheme = -1;
         program = createProgram(VS, FS);
         aPos = GLES20.glGetAttribLocation(program, "aPosition");
         aNormal = GLES20.glGetAttribLocation(program, "aNormal");
@@ -135,34 +153,128 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         uColor = GLES20.glGetUniformLocation(program, "uColor");
         uCam = GLES20.glGetUniformLocation(program, "uCam");
         uLight = GLES20.glGetUniformLocation(program, "uLight");
+        uFill = GLES20.glGetUniformLocation(program, "uFill");
         uAlpha = GLES20.glGetUniformLocation(program, "uAlpha");
         uShadow = GLES20.glGetUniformLocation(program, "uShadow");
         uSpec = GLES20.glGetUniformLocation(program, "uSpec");
         uShine = GLES20.glGetUniformLocation(program, "uShine");
+        uUseTex = GLES20.glGetUniformLocation(program, "uUseTex");
+        uTex = GLES20.glGetUniformLocation(program, "uTex");
         buildMeshes();
+        buildTextures();
+    }
+
+    private Gpu keep(Gpu g) { if (ownedCount < owned.length) owned[ownedCount++] = g; return g; }
+    private int keepTex(int t) { if (ownedTexCount < ownedTex.length) ownedTex[ownedTexCount++] = t; return t; }
+
+    private void releaseResources() {
+        int[] b = new int[4];
+        for (int i = 0; i < ownedCount; i++) {
+            Gpu g = owned[i];
+            if (g == null) continue;
+            b[0]=g.vb; b[1]=g.nb; b[2]=g.ub; b[3]=g.ib;
+            GLES20.glDeleteBuffers(4, b, 0);
+        }
+        ownedCount = 0;
+        if (ownedTexCount > 0) GLES20.glDeleteTextures(ownedTexCount, ownedTex, 0);
+        ownedTexCount = 0;
     }
 
     private void buildMeshes() {
+        // Free every GPU object from the previous generation before allocating new ones.
+        releaseResources();
+        builtTheme = -1;
+        lightTex = -1;
         builtQuality = quality;
-        pieces = new Gpu[7];
         Mesh[] built = Geometry.buildPieces(quality);
-        for (int i = 1; i <= 6; i++) pieces[i] = upload(built[i]);
-        squaresLight = upload(Geometry.squareMesh(0f, 0.06f));
-        squaresDark = squaresLight;
-        highlight = upload(Geometry.squareMesh(0.008f, 0.008f));
-        hint = highlight;
-        select = highlight;
-        base = upload(Geometry.placed(Geometry.box(9.7f, 0.30f, 9.7f), 0, -0.22f, 0, 0, 0, 1));
-        frame = upload(Geometry.merge(
-            Geometry.placed(Geometry.box(9.9f, 0.09f, 0.20f), 0, 0.02f, 4.85f, 0, 0, 1),
-            Geometry.placed(Geometry.box(9.9f, 0.09f, 0.20f), 0, 0.02f, -4.85f, 0, 0, 1),
-            Geometry.placed(Geometry.box(0.20f, 0.09f, 9.9f), 4.85f, 0.02f, 0, 0, 0, 1),
-            Geometry.placed(Geometry.box(0.20f, 0.09f, 9.9f), -4.85f, 0.02f, 0, 0, 0, 1)));
-        floor = upload(Geometry.placed(Geometry.box(40f, 0.1f, 40f), 0, -0.42f, 0, 0, 0, 1));
-        shadow = upload(Geometry.shadowMesh());
+        pieces = new Gpu[7];
+        for (int i = 1; i <= 6; i++) pieces[i] = keep(upload(built[i]));
+        squares = keep(upload(Geometry.squareMesh(0f, 0.07f)));
+        Gpu bevel = keep(upload(Geometry.placed(Geometry.box(0.98f, 0.012f, 0.98f), 0, -0.072f, 0, 0, 0, 1f)));
+        // Bevel is drawn by reusing the square slot via a second mesh kept in `frame` area below.
+        bevelMesh = bevel;
+        base = keep(upload(Geometry.merge(
+                Geometry.placed(Geometry.box(9.4f, 0.26f, 9.4f), 0, -0.24f, 0, 0, 0, 1f),
+                Geometry.placed(Geometry.box(9.8f, 0.10f, 9.8f), 0, -0.40f, 0, 0, 0, 1f),
+                Geometry.placed(Geometry.box(10.0f, 0.06f, 10.0f), 0, -0.47f, 0, 0, 0, 1f))));
+        frame = keep(upload(Geometry.merge(
+                Geometry.placed(Geometry.box(9.9f, 0.10f, 0.22f), 0, 0.015f, 4.86f, 0, 0, 1f),
+                Geometry.placed(Geometry.box(9.9f, 0.10f, 0.22f), 0, 0.015f, -4.86f, 0, 0, 1f),
+                Geometry.placed(Geometry.box(0.22f, 0.10f, 9.9f), 4.86f, 0.015f, 0, 0, 0, 1f),
+                Geometry.placed(Geometry.box(0.22f, 0.10f, 9.9f), -4.86f, 0.015f, 0, 0, 0, 1f))));
+        floor = keep(upload(Geometry.placed(Geometry.box(40f, 0.1f, 40f), 0, -0.53f, 0, 0, 0, 1f)));
+        shadow = keep(upload(Geometry.shadowMesh()));
+        quad = keep(upload(Geometry.quadMesh(1f, 0.014f)));
+    }
+    private Gpu bevelMesh;
+
+    private void buildTextures() {
+        builtTheme = theme;
+        float[] t = THEMES[Math.max(0, Math.min(2, theme))];
+        lightTex = keepTex(makeSurfaceTexture(new float[]{t[0],t[1],t[2]}, theme, 7));
+        darkTex = keepTex(makeSurfaceTexture(new float[]{t[3],t[4],t[5]}, theme, 19));
+        String[] fl = {"a","b","c","d","e","f","g","h"};
+        for (int i = 0; i < 8; i++) {
+            fileLabels[i] = keepTex(makeLabelTexture(fl[i]));
+            rankLabels[i] = keepTex(makeLabelTexture(String.valueOf(i + 1)));
+        }
     }
 
-    @Override public void onSurfaceChanged(GL10 gl, int w, int h) {
+    private int makeSurfaceTexture(float[] base, int kind, int seed) {
+        int size = 96;
+        int[] data = new int[size * size];
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                float grain;
+                if (kind == 1) {
+                    float vein = (float) Math.abs(Math.sin((x * 0.7f + y * 0.35f) * 0.06f
+                            + Math.sin(y * 0.03f) * 1.6f));
+                    grain = 0.92f + 0.10f * vein - (vein < 0.11f ? 0.18f : 0f);
+                } else if (kind == 2) {
+                    grain = 0.90f + 0.12f * (float) Math.sin((x + y) * 0.09f)
+                            + 0.04f * (float) Math.sin(y * 0.5f);
+                } else {
+                    grain = 0.88f + 0.14f * (float) Math.sin(x * 0.21f + Math.sin(y * 0.06f) * 4f)
+                            + 0.04f * (float) Math.sin(y * 0.31f);
+                }
+                grain += (((x * 31 + y * 17 + seed) % 13) - 6) * 0.003f;
+                int r = clampByte(base[0] * grain), g = clampByte(base[1] * grain), b = clampByte(base[2] * grain);
+                data[y * size + x] = (255 << 24) | (r << 16) | (g << 8) | b;
+            }
+        }
+        return uploadTexture(data, size);
+    }
+
+    private int makeLabelTexture(String s) {
+        int size = 64;
+        Bitmap bm = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas cv = new Canvas(bm);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.WHITE);
+        p.setTextSize(46f);
+        p.setTextAlign(Paint.Align.CENTER);
+        cv.drawText(s, size / 2f, 48f, p);
+        int[] px = new int[size * size];
+        bm.getPixels(px, 0, size, 0, 0, size, size);
+        bm.recycle();
+        return uploadTexture(px, size);
+    }
+
+    private int uploadTexture(int[] pixels, int size) {
+        int[] tex = new int[1];
+        GLES20.glGenTextures(1, tex, 0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[0]);
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, size, size, 0,
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, IntBuffer.wrap(pixels));
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        return tex[0];
+    }
+    private static int clampByte(float v) { return v < 0 ? 0 : v > 255 ? 255 : (int) v; }
+
+    @Override public void onSurfaceChanged(javax.microedition.khronos.opengles.GL10 gl, int w, int h) {
         viewW = Math.max(1, w); viewH = Math.max(1, h);
         GLES20.glViewport(0, 0, viewW, viewH);
         Matrix.perspectiveM(proj, 0, 45f, (float) viewW / viewH, 0.1f, 100f);
@@ -171,9 +283,7 @@ public class GlRenderer implements GLSurfaceView.Renderer {
     private void updateCamera() {
         float da = targetAz - azimuth, de = targetEl - elevation, dd = targetDist - distance;
         cameraMoving = Math.abs(da) > 0.002f || Math.abs(de) > 0.002f || Math.abs(dd) > 0.01f;
-        if (cameraMoving) {
-            azimuth += da * 0.18f; elevation += de * 0.18f; distance += dd * 0.18f;
-        }
+        if (cameraMoving) { azimuth += da * 0.18f; elevation += de * 0.18f; distance += dd * 0.18f; }
         eye[0] = distance * (float) Math.cos(elevation) * (float) Math.sin(azimuth);
         eye[1] = distance * (float) Math.sin(elevation);
         eye[2] = distance * (float) Math.cos(elevation) * (float) Math.cos(azimuth);
@@ -182,59 +292,64 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         Matrix.invertM(invVP, 0, vp, 0);
     }
 
-    @Override public void onDrawFrame(GL10 gl) {
-        if (pieces != null && builtQuality != quality) buildMeshes();
+    @Override public void onDrawFrame(javax.microedition.khronos.opengles.GL10 gl) {
+        if (pieces == null || builtQuality != quality) buildMeshes();
+        if (builtTheme != theme || lightTex < 0) buildTextures();
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
         updateCamera();
         GLES20.glUseProgram(program);
         GLES20.glUniformMatrix4fv(uProj, 1, false, proj, 0);
         GLES20.glUniformMatrix4fv(uView, 1, false, view, 0);
         GLES20.glUniform3f(uCam, eye[0], eye[1], eye[2]);
-        GLES20.glUniform3f(uLight, 0.35f, 0.92f, 0.40f);
+        GLES20.glUniform3f(uLight, 0.38f, 0.92f, 0.32f);
+        GLES20.glUniform3f(uFill, -0.55f, 0.38f, -0.60f);
         float[] t = THEMES[Math.max(0, Math.min(2, theme))];
         float[] set = SETS[Math.max(0, Math.min(2, pieceSet))];
 
-        draw(base, 0, 0, 0, 1, t, 0.16f, 12f, 1f, 0, 0, 0);
-        draw(floor, 0, 0, 0, 1, new float[]{t[9],t[10],t[11]}, 0.05f, 8f, 1f, 0, 0, 0);
-        draw(frame, 0, 0, 0, 1, new float[]{t[6],t[7],t[8]}, 0.55f, 25f, 1f, 0, 0, 0);
+        draw(base, 0, 0, 0, 1f, new float[]{t[6],t[7],t[8]}, 0.16f, 14f, 1f, 0f, true, 0);
+        draw(floor, 0, 0, 0, 1f, new float[]{t[9],t[10],t[11]}, 0.05f, 8f, 1f, 0f, true, 0);
+        draw(frame, 0, 0, 0, 1f, new float[]{t[6],t[7],t[8]}, 0.35f, 22f, 1f, 0f, true, 0);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glUniform1i(uTex, 0);
         for (int r = 0; r < 8; r++) for (int f = 0; f < 8; f++) {
-            int sq = Position.sq(f, r);
-            float[] c = ((f + r) % 2 == 0) ? new float[]{t[3],t[4],t[5]} : new float[]{t[0],t[1],t[2]};
-            draw(squaresDark, wx(f), 0, wz(r), 1, c, 0.10f, 18f, 1f, 0, 0, 0);
+            boolean darkSquare = (f + r) % 2 == 0;
+            draw(squares, wx(f), 0, wz(r), 1f, WHITE, 0.10f, 16f, 1f, 0f, true,
+                    darkSquare ? darkTex : lightTex);
+            draw(bevelMesh, wx(f), 0, wz(r), 1f, new float[]{t[6],t[7],t[8]}, 0.08f, 12f, 1f, 0f, true, 0);
         }
 
         GLES20.glEnable(GLES20.GL_BLEND);
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
         GLES20.glDepthMask(false);
+        GLES20.glUniform1f(uUseTex, 0f);
         if (lastFrom >= 0) {
-            draw(highlight, wx(Position.file(lastFrom)), 0, wz(Position.rank(lastFrom)), 1,
-                    new float[]{0.15f,0.55f,0.75f}, 0f, 1f, 0.42f, 0, 0, 0);
-            draw(highlight, wx(Position.file(lastTo)), 0, wz(Position.rank(lastTo)), 1,
-                    new float[]{0.15f,0.55f,0.75f}, 0f, 1f, 0.42f, 0, 0, 0);
+            draw(quad, wx(Position.file(lastFrom)), 0.012f, wz(Position.rank(lastFrom)), 0.94f,
+                    new float[]{0.14f,0.50f,0.72f}, 0f, 1f, 0.38f, 0f, false, 0);
+            draw(quad, wx(Position.file(lastTo)), 0.012f, wz(Position.rank(lastTo)), 0.94f,
+                    new float[]{0.14f,0.50f,0.72f}, 0f, 1f, 0.38f, 0f, false, 0);
         }
-        if (selected >= 0) draw(select, wx(Position.file(selected)), 0, wz(Position.rank(selected)), 1,
-                new float[]{0.95f,0.75f,0.15f}, 0f, 1f, 0.5f, 0, 0, 0);
-        for (int sq : hints) draw(hint, wx(Position.file(sq)), 0, wz(Position.rank(sq)), 1,
-                new float[]{0.20f,0.80f,0.35f}, 0f, 1f, 0.38f, 0, 0, 0);
-        GLES20.glDepthMask(true);
+        if (selected >= 0) draw(quad, wx(Position.file(selected)), 0.014f, wz(Position.rank(selected)), 0.94f,
+                new float[]{0.96f,0.76f,0.16f}, 0f, 1f, 0.48f, 0f, false, 0);
+        for (int sq : hints) draw(quad, wx(Position.file(sq)), 0.014f, wz(Position.rank(sq)), 0.60f,
+                new float[]{0.20f,0.82f,0.36f}, 0f, 1f, 0.42f, 0f, false, 0);
 
         if (shadows) {
-            GLES20.glDepthMask(false);
             GLES20.glUniform1f(uShadow, 1f);
             for (int s = 0; s < 128; s++) {
                 if (!Position.valid(s) || board[s] == 0) continue;
-                if (anim != null && (s == anim.from || s == anim.to || s == anim.capSq
-                        || s == anim.rookFrom || s == anim.rookTo)) continue;
-                float[] model = modelMatrix(wx(Position.file(s)), 0, wz(Position.rank(s)), 0, 1f);
-                GLES20.glUniformMatrix4fv(uModel, 1, false, model, 0);
-                GLES20.glUniform3f(uColor, 0, 0, 0);
-                GLES20.glUniform1f(uAlpha, 0.30f);
-                bindAndDraw(shadow);
+                if (anim != null && skipAnimated(s)) continue;
+                draw(shadow, wx(Position.file(s)), 0, wz(Position.rank(s)), 1f,
+                        new float[]{0,0,0}, 0f, 1f, 0.26f, 0f, false, 0);
+                draw(shadow, wx(Position.file(s)), 0, wz(Position.rank(s)), 0.62f,
+                        new float[]{0,0,0}, 0f, 1f, 0.22f, 0f, false, 0);
             }
             GLES20.glUniform1f(uShadow, 0f);
-            GLES20.glDepthMask(true);
         }
-        GLES20.glDisable(GLES20.GL_BLEND);
+        GLES20.glDepthMask(true);
+
+        // Coordinates on the board edge (textures generated locally with Canvas).
+        for (int f = 0; f < 8; f++) draw(quad, wx(f), 0.016f, 4.62f, 0.46f, WHITE, 0f, 1f, 0.9f, 0f, true, fileLabels[f]);
+        for (int r = 0; r < 8; r++) draw(quad, -4.62f, 0.016f, wz(r), 0.46f, WHITE, 0f, 1f, 0.9f, 0f, true, rankLabels[r]);
 
         float prog = 0f;
         if (anim != null) {
@@ -244,8 +359,7 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         }
         for (int s = 0; s < 128; s++) {
             if (!Position.valid(s) || board[s] == 0) continue;
-            if (anim != null && (s == anim.from || s == anim.to || s == anim.capSq
-                    || s == anim.rookFrom || s == anim.rookTo)) continue;
+            if (anim != null && skipAnimated(s)) continue;
             drawPiece(board[s], wx(Position.file(s)), 0, wz(Position.rank(s)), 1f, set);
         }
         if (anim != null) {
@@ -253,7 +367,7 @@ public class GlRenderer implements GLSurfaceView.Renderer {
             float[] from = world(anim.from), to = world(anim.to);
             float x = from[0] + (to[0] - from[0]) * prog;
             float z = from[1] + (to[1] - from[1]) * prog;
-            float y = 0.45f * (float) Math.sin(Math.PI * prog);
+            float y = 0.42f * (float) Math.sin(Math.PI * prog);
             drawPiece(anim.piece > 0 ? type : -type, x, y, z, 1f, set);
             if (anim.captured != 0 && anim.capSq != anim.to) {
                 float[] cp = world(anim.capSq);
@@ -265,7 +379,13 @@ public class GlRenderer implements GLSurfaceView.Renderer {
                         rf[0] + (rt[0] - rf[0]) * prog, 0, rf[1] + (rt[1] - rf[1]) * prog, 1f, set);
             }
         }
+        GLES20.glDisable(GLES20.GL_BLEND);
         if (anim != null || cameraMoving) requestFrame.run();
+    }
+
+    private boolean skipAnimated(int s) {
+        return s == anim.from || s == anim.to || s == anim.capSq
+                || s == anim.rookFrom || s == anim.rookTo;
     }
 
     private static float wx(int file) { return file - 3.5f; }
@@ -277,26 +397,27 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         int type = Position.type(piece);
         float rot = white ? 0f : 180f;
         float[] color = white ? new float[]{set[0],set[1],set[2]} : new float[]{set[3],set[4],set[5]};
-        draw(pieces[type], x, y, z, scale, color, 0.45f, 28f, 1f, rot, 0, 0);
+        draw(pieces[type], x, y, z, scale, color, 0.42f, 26f, 1f, rot, false, 0);
     }
 
     private float[] modelMatrix(float x, float y, float z, float ry, float scale) {
-        float[] m = new float[16];
-        Matrix.setIdentityM(m, 0);
-        Matrix.translateM(m, 0, x, y, z);
-        if (ry != 0) Matrix.rotateM(m, 0, ry, 0, 1, 0);
-        if (scale != 1f) Matrix.scaleM(m, 0, scale, scale, scale);
-        return m;
+        Matrix.setIdentityM(modelScratch, 0);
+        Matrix.translateM(modelScratch, 0, x, y, z);
+        if (ry != 0) Matrix.rotateM(modelScratch, 0, ry, 0, 1, 0);
+        if (scale != 1f) Matrix.scaleM(modelScratch, 0, scale, scale, scale);
+        return modelScratch;
     }
 
     private void draw(Gpu g, float x, float y, float z, float scale, float[] color,
-                      float spec, float shine, float alpha, float ry, int unused, int unused2) {
+                      float spec, float shine, float alpha, float ry, boolean textured, int tex) {
         GLES20.glUniformMatrix4fv(uModel, 1, false, modelMatrix(x, y, z, ry, scale), 0);
         GLES20.glUniform3f(uColor, color[0], color[1], color[2]);
         GLES20.glUniform1f(uAlpha, alpha);
         GLES20.glUniform1f(uShadow, 0f);
         GLES20.glUniform1f(uSpec, spec);
         GLES20.glUniform1f(uShine, shine);
+        GLES20.glUniform1f(uUseTex, textured ? 1f : 0f);
+        if (textured) GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex);
         bindAndDraw(g);
     }
 
@@ -323,7 +444,8 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         bindBuffer(g.nb, floatBuffer(m.normal));
         bindBuffer(g.ub, floatBuffer(m.uv));
         GLES20.glBindBuffer(GLES20.GL_ELEMENT_ARRAY_BUFFER, g.ib);
-        GLES20.glBufferData(GLES20.GL_ELEMENT_ARRAY_BUFFER, m.index.length * 2, shortBuffer(m.index), GLES20.GL_STATIC_DRAW);
+        GLES20.glBufferData(GLES20.GL_ELEMENT_ARRAY_BUFFER, m.index.length * 2,
+                shortBuffer(m.index), GLES20.GL_STATIC_DRAW);
         g.count = m.index.length;
         return g;
     }
@@ -358,24 +480,23 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         return s;
     }
 
-    /** Converts a touch position to a board square, or -1 when the ray misses the board. */
     public int pick(float x, float y) {
         updateCamera();
         float nx = 2f * x / viewW - 1f, ny = 1f - 2f * y / viewH;
-        float[] a = unproject(nx, ny, -1f), b = unproject(nx, ny, 1f);
-        float dx = b[0]-a[0], dy = b[1]-a[1], dz = b[2]-a[2];
+        unproject(nx, ny, -1f, pickNear);
+        unproject(nx, ny, 1f, pickFar);
+        float dx = pickFar[0]-pickNear[0], dy = pickFar[1]-pickNear[1], dz = pickFar[2]-pickNear[2];
         if (Math.abs(dy) < 0.00001f) return -1;
-        float t = -a[1] / dy;
+        float t = -pickNear[1] / dy;
         if (t <= 0) return -1;
-        float hx = a[0] + t*dx, hz = a[2] + t*dz;
+        float hx = pickNear[0] + t*dx, hz = pickNear[2] + t*dz;
         int f = (int) Math.floor(hx + 4f), r = (int) Math.floor(4f - hz);
         if (f < 0 || f > 7 || r < 0 || r > 7) return -1;
         return Position.sq(f, r);
     }
-    private float[] unproject(float x, float y, float z) {
-        float[] v = {x, y, z, 1f};
-        Matrix.multiplyMV(v, 0, invVP, 0, v, 0);
-        if (v[3] != 0) { v[0]/=v[3]; v[1]/=v[3]; v[2]/=v[3]; }
-        return new float[]{v[0], v[1], v[2]};
+    private void unproject(float x, float y, float z, float[] out) {
+        vec4[0] = x; vec4[1] = y; vec4[2] = z; vec4[3] = 1f;
+        Matrix.multiplyMV(vec4, 0, invVP, 0, vec4, 0);
+        if (vec4[3] != 0) { out[0]=vec4[0]/vec4[3]; out[1]=vec4[1]/vec4[3]; out[2]=vec4[2]/vec4[3]; }
     }
 }
