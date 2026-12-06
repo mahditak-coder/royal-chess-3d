@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.media.SoundPool;
 import android.opengl.GLSurfaceView;
 import android.os.Bundle;
@@ -155,8 +156,8 @@ public class ChessActivity extends Activity {
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.VERTICAL);
-        top.setPadding(12, 8, 12, 8);
-        top.setBackgroundColor(Color.argb(150, 0, 0, 0));
+        top.setPadding(14, 9, 14, 9);
+        top.setBackground(panelBackground(Color.argb(186, 8, 12, 20), Color.argb(90, 220, 190, 130)));
         statusText = new TextView(this);
         statusText.setTextColor(Color.WHITE);
         statusText.setTextSize(15);
@@ -172,7 +173,8 @@ public class ChessActivity extends Activity {
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setPadding(8, 8, 8, 8);
+        bar.setPadding(9, 7, 9, 7);
+        bar.setBackground(panelBackground(Color.argb(196, 8, 12, 20), Color.argb(70, 210, 180, 120)));
         bar.addView(button(t("عمومی", "Menu"), v -> showMainMenu()));
         bar.addView(button(t("تنظیمات", "Settings"), v -> showSettings()));
         bar.addView(button(t("حرکات", "Moves"), v -> showMoves()));
@@ -185,12 +187,23 @@ public class ChessActivity extends Activity {
         refresh();
     }
 
+    private GradientDrawable panelBackground(int fill, int stroke) {
+        GradientDrawable d = new GradientDrawable();
+        d.setShape(GradientDrawable.RECTANGLE);
+        d.setCornerRadius(10f);
+        d.setColor(fill);
+        d.setStroke(1, stroke);
+        return d;
+    }
+
     private Button button(String text, View.OnClickListener l) {
         Button b = new Button(this);
         b.setText(text);
         b.setTextSize(11);
+        b.setTextColor(Color.rgb(245, 238, 220));
         b.setMinimumWidth(0);
-        b.setPadding(8, 4, 8, 4);
+        b.setPadding(11, 6, 11, 6);
+        b.setBackground(panelBackground(Color.argb(220, 28, 33, 44), Color.argb(120, 210, 180, 120)));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.setMargins(3, 0, 3, 0);

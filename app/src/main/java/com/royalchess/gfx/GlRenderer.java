@@ -44,7 +44,10 @@ public class GlRenderer implements GLSurfaceView.Renderer {
     private final int[] ownedTex = new int[64];
     private int ownedTexCount = 0;
     private int lightTex = -1, darkTex = -1, whiteTex = -1;
+    private int pieceLightTex = -1, pieceDarkTex = -1, floorTex = -1;
+    private int builtPieceSet = -1;
     private boolean texturesAvailable = true;
+    private final float[] scratchColor = new float[3];
     private final int[] fileLabels = new int[8], rankLabels = new int[8];
 
     private final int[] board = new int[128];
@@ -201,19 +204,26 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         floor = keep(upload(Geometry.placed(Geometry.box(40f, 0.1f, 40f), 0, -0.53f, 0, 0, 0, 1f)));
         shadow = keep(upload(Geometry.shadowMesh()));
         quad = keep(upload(Geometry.quadMesh(1f, 0.014f)));
-        // Always-valid white texture: the shader samples a sampler unconditionally,
-        // so there must never be texture 0 bound during a draw call.
-        whiteTex = keepTex(uploadTexture(new int[]{0xFFFFFFFF}, 1));
         checkGlError("buildMeshes complete");
     }
     private Gpu bevelMesh;
 
+    /** Rebuilds every texture (called on theme/piece-set change and after context loss). */
     private void buildTextures() {
         builtTheme = theme;
+        builtPieceSet = pieceSet;
+        if (ownedTexCount > 0) GLES20.glDeleteTextures(ownedTexCount, ownedTex, 0);
+        ownedTexCount = 0;
         try {
+            // Always-valid white texture: the shader samples a sampler unconditionally.
+            whiteTex = keepTex(uploadTexture(new int[]{0xFFFFFFFF}, 1));
             float[] t = THEMES[Math.max(0, Math.min(2, theme))];
-            lightTex = keepTex(makeSurfaceTexture(new float[]{t[0],t[1],t[2]}, theme, 7));
-            darkTex = keepTex(makeSurfaceTexture(new float[]{t[3],t[4],t[5]}, theme, 19));
+            lightTex = keepTex(makeSurfaceTexture(new float[]{t[0],t[1],t[2]}, theme, 7, false));
+            darkTex = keepTex(makeSurfaceTexture(new float[]{t[3],t[4],t[5]}, theme, 19, false));
+            float[] set = SETS[Math.max(0, Math.min(2, pieceSet))];
+            pieceLightTex = keepTex(makeSurfaceTexture(new float[]{set[0],set[1],set[2]}, pieceSet, 31, false));
+            pieceDarkTex = keepTex(makeSurfaceTexture(new float[]{set[3],set[4],set[5]}, pieceSet, 47, false));
+            floorTex = keepTex(makeFloorTexture());
             String[] fl = {"a","b","c","d","e","f","g","h"};
             for (int i = 0; i < 8; i++) {
                 fileLabels[i] = keepTex(makeLabelTexture(fl[i]));
@@ -225,11 +235,12 @@ public class GlRenderer implements GLSurfaceView.Renderer {
             Log.e(TAG, "Texture creation failed; using solid-colour fallback", e);
             texturesAvailable = false;
             lightTex = darkTex = whiteTex;
+            pieceLightTex = pieceDarkTex = floorTex = whiteTex;
             for (int i = 0; i < 8; i++) fileLabels[i] = rankLabels[i] = whiteTex;
         }
     }
 
-    private int makeSurfaceTexture(float[] base, int kind, int seed) {
+    private int makeSurfaceTexture(float[] base, int kind, int seed, boolean gradient) {
         int size = 96;
         int[] data = new int[size * size];
         for (int y = 0; y < size; y++) {
@@ -247,9 +258,25 @@ public class GlRenderer implements GLSurfaceView.Renderer {
                             + 0.04f * (float) Math.sin(y * 0.31f);
                 }
                 grain += (((x * 31 + y * 17 + seed) % 13) - 6) * 0.003f;
+                // Subtle inset border gives every square a crisp, hand-finished edge.
+                if (!gradient && (x < 3 || y < 3 || x > size - 4 || y > size - 4)) grain *= 0.82f;
                 int r = clampByte(base[0] * grain), g = clampByte(base[1] * grain), b = clampByte(base[2] * grain);
                 data[y * size + x] = (255 << 24) | (r << 16) | (g << 8) | b;
             }
+        }
+        return uploadTexture(data, size);
+    }
+
+    /** Soft radial vignette for the environment floor; no external image needed. */
+    private int makeFloorTexture() {
+        int size = 64;
+        int[] data = new int[size * size];
+        for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
+            float dx = (x - size / 2f) / (size / 2f), dy = (y - size / 2f) / (size / 2f);
+            float d = Math.min(1f, (float) Math.sqrt(dx * dx + dy * dy));
+            float g = 0.62f - 0.34f * d * d;
+            int r = clampByte(70 * g), gg = clampByte(82 * g), b = clampByte(104 * g);
+            data[y * size + x] = (255 << 24) | (r << 16) | (gg << 8) | b;
         }
         return uploadTexture(data, size);
     }
@@ -330,7 +357,7 @@ public class GlRenderer implements GLSurfaceView.Renderer {
 
     @Override public void onDrawFrame(javax.microedition.khronos.opengles.GL10 gl) {
         if (pieces == null || builtQuality != quality) buildMeshes();
-        if (builtTheme != theme || lightTex < 0) buildTextures();
+        if (builtTheme != theme || builtPieceSet != pieceSet || lightTex < 0) buildTextures();
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT | GLES20.GL_DEPTH_BUFFER_BIT);
         updateCamera();
         GLES20.glUseProgram(program);
@@ -342,45 +369,53 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         float[] t = THEMES[Math.max(0, Math.min(2, theme))];
         float[] set = SETS[Math.max(0, Math.min(2, pieceSet))];
 
-        draw(base, 0, 0, 0, 1f, new float[]{t[6],t[7],t[8]}, 0.16f, 14f, 1f, 0f, false, 0);
-        draw(floor, 0, 0, 0, 1f, new float[]{t[9],t[10],t[11]}, 0.05f, 8f, 1f, 0f, false, 0);
-        draw(frame, 0, 0, 0, 1f, new float[]{t[6],t[7],t[8]}, 0.35f, 22f, 1f, 0f, false, 0);
+        setColor(scratchColor, t[6], t[7], t[8]);
+        draw(base, 0, 0, 0, 1f, scratchColor, 0.16f, 14f, 1f, 0f, false, 0);
+        draw(floor, 0, 0, 0, 1f, WHITE, 0.02f, 8f, 1f, 0f, texturesAvailable, floorTex);
+        draw(frame, 0, 0, 0, 1f, scratchColor, 0.35f, 22f, 1f, 0f, false, 0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, whiteTex);
         GLES20.glUniform1i(uTex, 0);
         for (int r = 0; r < 8; r++) for (int f = 0; f < 8; f++) {
             boolean darkSquare = (f + r) % 2 == 0;
-            draw(squares, wx(f), 0, wz(r), 1f,
-                    texturesAvailable ? WHITE : (darkSquare
-                            ? new float[]{t[3],t[4],t[5]} : new float[]{t[0],t[1],t[2]}),
+            if (!texturesAvailable) {
+                if (darkSquare) setColor(scratchColor, t[3], t[4], t[5]);
+                else setColor(scratchColor, t[0], t[1], t[2]);
+            } else setColor(scratchColor, 1f, 1f, 1f);
+            draw(squares, wx(f), 0, wz(r), 1f, scratchColor,
                     0.10f, 16f, 1f, 0f, texturesAvailable, darkSquare ? darkTex : lightTex);
-            draw(bevelMesh, wx(f), 0, wz(r), 1f, new float[]{t[6],t[7],t[8]}, 0.08f, 12f, 1f, 0f, false, 0);
+            setColor(scratchColor, t[6], t[7], t[8]);
+            draw(bevelMesh, wx(f), 0, wz(r), 1f, scratchColor, 0.08f, 12f, 1f, 0f, false, 0);
         }
 
         GLES20.glEnable(GLES20.GL_BLEND);
         GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA);
         GLES20.glDepthMask(false);
         GLES20.glUniform1f(uUseTex, 0f);
+        setColor(scratchColor, 0.14f, 0.50f, 0.72f);
         if (lastFrom >= 0) {
             draw(quad, wx(Position.file(lastFrom)), 0.012f, wz(Position.rank(lastFrom)), 0.94f,
-                    new float[]{0.14f,0.50f,0.72f}, 0f, 1f, 0.38f, 0f, false, 0);
+                    scratchColor, 0f, 1f, 0.38f, 0f, false, 0);
             draw(quad, wx(Position.file(lastTo)), 0.012f, wz(Position.rank(lastTo)), 0.94f,
-                    new float[]{0.14f,0.50f,0.72f}, 0f, 1f, 0.38f, 0f, false, 0);
+                    scratchColor, 0f, 1f, 0.38f, 0f, false, 0);
         }
+        setColor(scratchColor, 0.96f, 0.76f, 0.16f);
         if (selected >= 0) draw(quad, wx(Position.file(selected)), 0.014f, wz(Position.rank(selected)), 0.94f,
-                new float[]{0.96f,0.76f,0.16f}, 0f, 1f, 0.48f, 0f, false, 0);
+                scratchColor, 0f, 1f, 0.48f, 0f, false, 0);
+        setColor(scratchColor, 0.20f, 0.82f, 0.36f);
         for (int sq : hints) draw(quad, wx(Position.file(sq)), 0.014f, wz(Position.rank(sq)), 0.60f,
-                new float[]{0.20f,0.82f,0.36f}, 0f, 1f, 0.42f, 0f, false, 0);
+                scratchColor, 0f, 1f, 0.42f, 0f, false, 0);
 
         if (shadows) {
             GLES20.glUniform1f(uShadow, 1f);
+            setColor(scratchColor, 0f, 0f, 0f);
             for (int s = 0; s < 128; s++) {
                 if (!Position.valid(s) || board[s] == 0) continue;
                 if (anim != null && skipAnimated(s)) continue;
                 draw(shadow, wx(Position.file(s)), 0, wz(Position.rank(s)), 1f,
-                        new float[]{0,0,0}, 0f, 1f, 0.26f, 0f, false, 0);
+                        scratchColor, 0f, 1f, 0.26f, 0f, false, 0);
                 draw(shadow, wx(Position.file(s)), 0, wz(Position.rank(s)), 0.62f,
-                        new float[]{0,0,0}, 0f, 1f, 0.22f, 0f, false, 0);
+                        scratchColor, 0f, 1f, 0.22f, 0f, false, 0);
             }
             GLES20.glUniform1f(uShadow, 0f);
         }
@@ -433,12 +468,24 @@ public class GlRenderer implements GLSurfaceView.Renderer {
     private static float wz(int rank) { return 3.5f - rank; }
     private static float[] world(int sq) { return new float[]{wx(Position.file(sq)), wz(Position.rank(sq))}; }
 
+    /** Piece material: ivory/wood, pearl/stone or polished metal, with matching highlight. */
     private void drawPiece(int piece, float x, float y, float z, float scale, float[] set) {
         boolean white = piece > 0;
         int type = Position.type(piece);
         float rot = white ? 0f : 180f;
-        float[] color = white ? new float[]{set[0],set[1],set[2]} : new float[]{set[3],set[4],set[5]};
-        draw(pieces[type], x, y, z, scale, color, 0.42f, 26f, 1f, rot, false, 0);
+        float spec = pieceSet == 2 ? 0.72f : pieceSet == 1 ? 0.34f : 0.26f;
+        float shine = pieceSet == 2 ? 32f : pieceSet == 1 ? 22f : 18f;
+        if (!texturesAvailable) {
+            setColor(scratchColor, white ? set[0] : set[3], white ? set[1] : set[4], white ? set[2] : set[5]);
+            draw(pieces[type], x, y, z, scale, scratchColor, spec, shine, 1f, rot, false, 0);
+        } else {
+            draw(pieces[type], x, y, z, scale, WHITE, spec, shine, 1f, rot, true,
+                    white ? pieceLightTex : pieceDarkTex);
+        }
+    }
+
+    private static void setColor(float[] target, float r, float g, float b) {
+        target[0] = r; target[1] = g; target[2] = b;
     }
 
     private float[] modelMatrix(float x, float y, float z, float ry, float scale) {
