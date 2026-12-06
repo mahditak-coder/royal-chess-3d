@@ -20,34 +20,8 @@ import java.nio.ShortBuffer;
 /** OpenGL ES 2.0 renderer: bevelled board, detailed pieces, textures, lighting, shadows. */
 public class GlRenderer implements GLSurfaceView.Renderer {
     private static final String TAG = "RoyalChessGL";
-    private static final String VS =
-        "attribute vec3 aPosition; attribute vec3 aNormal; attribute vec2 aUV;" +
-        "uniform mat4 uProj, uView, uModel;" +
-        "varying vec3 vNormal, vWorld; varying vec2 vUV;" +
-        "void main(){ vec4 w = uModel * vec4(aPosition,1.0); vWorld=w.xyz;" +
-        " vNormal = normalize((uModel*vec4(aNormal,0.0)).xyz); vUV=aUV;" +
-        " gl_Position = uProj*uView*w; }";
-
-    private static final String FS =
-        "precision mediump float;" +
-        "varying vec3 vNormal, vWorld; varying vec2 vUV;" +
-        "uniform vec3 uColor, uCam, uLight, uFill;" +
-        "uniform float uAlpha, uShadow, uSpec, uShine, uUseTex;" +
-        "uniform sampler2D uTex;" +
-        "void main(){" +
-        " if(uShadow > 0.5){ float d = length(vUV - vec2(0.5))*2.0;" +
-        " float a = (1.0 - smoothstep(0.12, 1.0, d)) * uAlpha;" +
-        " gl_FragColor = vec4(0.0,0.0,0.0,a); return; }" +
-        " vec4 tex = texture2D(uTex, vUV);" +
-        " vec4 base = mix(uColor, uColor * tex, uUseTex);" +
-        " vec3 N=normalize(vNormal), V=normalize(uCam-vWorld);" +
-        " vec3 L=normalize(uLight), F=normalize(uFill);" +
-        " float dk=max(dot(N,L),0.0), df=max(dot(N,F),0.0);" +
-        " vec3 H=normalize(L+V);" +
-        " float spec=pow(max(dot(N,H),0.0), uShine)*uSpec;" +
-        " float rim=pow(1.0-max(dot(N,V),0.0),3.0)*0.22;" +
-        " vec3 c=base.rgb*(0.30+0.62*dk+0.16*df+rim)+vec3(spec);" +
-        " gl_FragColor=vec4(c, base.a*uAlpha); }";
+    private static final String VS = ShaderSources.VS;
+    private static final String FS = ShaderSources.FS;
 
     private static final class Gpu { int vb, nb, ub, ib, count; }
     private static final class Anim {
@@ -530,20 +504,34 @@ public class GlRenderer implements GLSurfaceView.Renderer {
     }
 
     private static int createProgram(String vs, String fs) {
-        int v = shader(GLES20.GL_VERTEX_SHADER, vs), f = shader(GLES20.GL_FRAGMENT_SHADER, fs);
+        int v = shader(GLES20.GL_VERTEX_SHADER, vs, "vertex");
+        int f = shader(GLES20.GL_FRAGMENT_SHADER, fs, "fragment");
         int p = GLES20.glCreateProgram();
         GLES20.glAttachShader(p, v); GLES20.glAttachShader(p, f); GLES20.glLinkProgram(p);
         int[] ok = new int[1];
         GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, ok, 0);
-        if (ok[0] == 0) throw new RuntimeException("Shader link: " + GLES20.glGetProgramInfoLog(p));
+        String log = GLES20.glGetProgramInfoLog(p);
+        if (ok[0] == 0) {
+            String message = "Program link failed\n" + log;
+            Log.e(TAG, message, new IllegalStateException(message));
+            throw new IllegalStateException(message);
+        }
+        Log.i(TAG, "Program linked OK (id=" + p + ")" + (log == null ? "" : " log=" + log));
+        checkGlError("glLinkProgram");
         return p;
     }
-    private static int shader(int type, String src) {
+    private static int shader(int type, String src, String name) {
         int s = GLES20.glCreateShader(type);
         GLES20.glShaderSource(s, src); GLES20.glCompileShader(s);
         int[] ok = new int[1];
         GLES20.glGetShaderiv(s, GLES20.GL_COMPILE_STATUS, ok, 0);
-        if (ok[0] == 0) throw new RuntimeException("Shader compile: " + GLES20.glGetShaderInfoLog(s));
+        String log = GLES20.glGetShaderInfoLog(s);
+        if (ok[0] == 0) {
+            String message = name + " shader compile failed\n" + log;
+            Log.e(TAG, message, new IllegalStateException(message));
+            throw new IllegalStateException(message);
+        }
+        Log.i(TAG, name + " shader compiled OK" + (log == null ? "" : " log=" + log));
         return s;
     }
 
