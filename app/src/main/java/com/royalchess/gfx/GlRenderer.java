@@ -7,6 +7,7 @@ import android.graphics.Paint;
 import android.opengl.GLES20;
 import android.opengl.GLSurfaceView;
 import android.opengl.Matrix;
+import android.util.Log;
 
 import com.royalchess.engine.Move;
 import com.royalchess.engine.Position;
@@ -14,11 +15,11 @@ import com.royalchess.gfx.Geometry.Mesh;
 
 import java.nio.ByteBuffer;
 import java.nio.FloatBuffer;
-import java.nio.IntBuffer;
 import java.nio.ShortBuffer;
 
 /** OpenGL ES 2.0 renderer: bevelled board, detailed pieces, textures, lighting, shadows. */
 public class GlRenderer implements GLSurfaceView.Renderer {
+    private static final String TAG = "RoyalChessGL";
     private static final String VS =
         "attribute vec3 aPosition; attribute vec3 aNormal; attribute vec2 aUV;" +
         "uniform mat4 uProj, uView, uModel;" +
@@ -37,7 +38,8 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         " if(uShadow > 0.5){ float d = length(vUV - vec2(0.5))*2.0;" +
         " float a = (1.0 - smoothstep(0.12, 1.0, d)) * uAlpha;" +
         " gl_FragColor = vec4(0.0,0.0,0.0,a); return; }" +
-        " vec4 base = uColor; if(uUseTex > 0.5) base *= texture2D(uTex, vUV);" +
+        " vec4 tex = texture2D(uTex, vUV);" +
+        " vec4 base = mix(uColor, uColor * tex, uUseTex);" +
         " vec3 N=normalize(vNormal), V=normalize(uCam-vWorld);" +
         " vec3 L=normalize(uLight), F=normalize(uFill);" +
         " float dk=max(dot(N,L),0.0), df=max(dot(N,F),0.0);" +
@@ -67,7 +69,8 @@ public class GlRenderer implements GLSurfaceView.Renderer {
     private int ownedCount = 0;
     private final int[] ownedTex = new int[64];
     private int ownedTexCount = 0;
-    private int lightTex = -1, darkTex = -1;
+    private int lightTex = -1, darkTex = -1, whiteTex = -1;
+    private boolean texturesAvailable = true;
     private final int[] fileLabels = new int[8], rankLabels = new int[8];
 
     private final int[] board = new int[128];
@@ -160,8 +163,27 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         uShine = GLES20.glGetUniformLocation(program, "uShine");
         uUseTex = GLES20.glGetUniformLocation(program, "uUseTex");
         uTex = GLES20.glGetUniformLocation(program, "uTex");
-        buildMeshes();
-        buildTextures();
+        validateLocations();
+        try {
+            buildMeshes();
+            buildTextures();
+            Log.i(TAG, "GL startup OK: program=" + program + " meshes=6 textures=" + ownedTexCount);
+        } catch (Throwable e) {
+            Log.e(TAG, "GL startup FAILED", e);
+            throw new RuntimeException("Royal Chess GL initialization failed", e);
+        }
+    }
+
+    private void validateLocations() {
+        String[] attrs = {"aPosition", "aNormal", "aUV"};
+        int[] ids = {aPos, aNormal, aUV};
+        for (int i = 0; i < attrs.length; i++) if (ids[i] < 0)
+            throw new IllegalStateException("Missing attribute: " + attrs[i]);
+        String[] uniforms = {"uProj","uView","uModel","uColor","uCam","uLight","uFill",
+                "uAlpha","uShadow","uSpec","uShine","uUseTex","uTex"};
+        int[] uids = {uProj,uView,uModel,uColor,uCam,uLight,uFill,uAlpha,uShadow,uSpec,uShine,uUseTex,uTex};
+        for (int i = 0; i < uniforms.length; i++) if (uids[i] < 0)
+            throw new IllegalStateException("Missing uniform: " + uniforms[i]);
     }
 
     private Gpu keep(Gpu g) { if (ownedCount < owned.length) owned[ownedCount++] = g; return g; }
@@ -205,18 +227,31 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         floor = keep(upload(Geometry.placed(Geometry.box(40f, 0.1f, 40f), 0, -0.53f, 0, 0, 0, 1f)));
         shadow = keep(upload(Geometry.shadowMesh()));
         quad = keep(upload(Geometry.quadMesh(1f, 0.014f)));
+        // Always-valid white texture: the shader samples a sampler unconditionally,
+        // so there must never be texture 0 bound during a draw call.
+        whiteTex = keepTex(uploadTexture(new int[]{0xFFFFFFFF}, 1));
+        checkGlError("buildMeshes complete");
     }
     private Gpu bevelMesh;
 
     private void buildTextures() {
         builtTheme = theme;
-        float[] t = THEMES[Math.max(0, Math.min(2, theme))];
-        lightTex = keepTex(makeSurfaceTexture(new float[]{t[0],t[1],t[2]}, theme, 7));
-        darkTex = keepTex(makeSurfaceTexture(new float[]{t[3],t[4],t[5]}, theme, 19));
-        String[] fl = {"a","b","c","d","e","f","g","h"};
-        for (int i = 0; i < 8; i++) {
-            fileLabels[i] = keepTex(makeLabelTexture(fl[i]));
-            rankLabels[i] = keepTex(makeLabelTexture(String.valueOf(i + 1)));
+        try {
+            float[] t = THEMES[Math.max(0, Math.min(2, theme))];
+            lightTex = keepTex(makeSurfaceTexture(new float[]{t[0],t[1],t[2]}, theme, 7));
+            darkTex = keepTex(makeSurfaceTexture(new float[]{t[3],t[4],t[5]}, theme, 19));
+            String[] fl = {"a","b","c","d","e","f","g","h"};
+            for (int i = 0; i < 8; i++) {
+                fileLabels[i] = keepTex(makeLabelTexture(fl[i]));
+                rankLabels[i] = keepTex(makeLabelTexture(String.valueOf(i + 1)));
+            }
+            texturesAvailable = true;
+        } catch (Throwable e) {
+            // Log loudly, then fall back to solid colours so the app still opens.
+            Log.e(TAG, "Texture creation failed; using solid-colour fallback", e);
+            texturesAvailable = false;
+            lightTex = darkTex = whiteTex;
+            for (int i = 0; i < 8; i++) fileLabels[i] = rankLabels[i] = whiteTex;
         }
     }
 
@@ -260,17 +295,44 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         return uploadTexture(px, size);
     }
 
+    /**
+     * Uploads RGBA8888 data from a direct native-order buffer. Some GLES2 drivers
+     * reject heap IntBuffers here, so bytes are packed explicitly and the buffer is
+     * rewound before the call.
+     */
     private int uploadTexture(int[] pixels, int size) {
         int[] tex = new int[1];
         GLES20.glGenTextures(1, tex, 0);
+        checkGlError("glGenTextures");
+        if (tex[0] == 0) throw new IllegalStateException("glGenTextures returned 0");
+        ByteBuffer buffer = ByteBuffer.allocateDirect(size * size * 4)
+                .order(java.nio.ByteOrder.nativeOrder());
+        for (int p : pixels) {
+            buffer.put((byte) ((p >> 16) & 0xFF)); // R
+            buffer.put((byte) ((p >> 8) & 0xFF));  // G
+            buffer.put((byte) (p & 0xFF));         // B
+            buffer.put((byte) ((p >>> 24) & 0xFF));// A
+        }
+        buffer.position(0);
         GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, tex[0]);
         GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, size, size, 0,
-                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, IntBuffer.wrap(pixels));
+                GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, buffer);
+        checkGlError("glTexImage2D " + size + "x" + size);
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
         GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        checkGlError("glTexParameteri");
         return tex[0];
+    }
+
+    private static void checkGlError(String operation) {
+        int error = GLES20.glGetError();
+        if (error != GLES20.GL_NO_ERROR) {
+            String message = operation + ": GL error 0x" + Integer.toHexString(error);
+            Log.e(TAG, message, new IllegalStateException(message));
+            throw new IllegalStateException(message);
+        }
     }
     private static int clampByte(float v) { return v < 0 ? 0 : v > 255 ? 255 : (int) v; }
 
@@ -306,16 +368,19 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         float[] t = THEMES[Math.max(0, Math.min(2, theme))];
         float[] set = SETS[Math.max(0, Math.min(2, pieceSet))];
 
-        draw(base, 0, 0, 0, 1f, new float[]{t[6],t[7],t[8]}, 0.16f, 14f, 1f, 0f, true, 0);
-        draw(floor, 0, 0, 0, 1f, new float[]{t[9],t[10],t[11]}, 0.05f, 8f, 1f, 0f, true, 0);
-        draw(frame, 0, 0, 0, 1f, new float[]{t[6],t[7],t[8]}, 0.35f, 22f, 1f, 0f, true, 0);
+        draw(base, 0, 0, 0, 1f, new float[]{t[6],t[7],t[8]}, 0.16f, 14f, 1f, 0f, false, 0);
+        draw(floor, 0, 0, 0, 1f, new float[]{t[9],t[10],t[11]}, 0.05f, 8f, 1f, 0f, false, 0);
+        draw(frame, 0, 0, 0, 1f, new float[]{t[6],t[7],t[8]}, 0.35f, 22f, 1f, 0f, false, 0);
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, whiteTex);
         GLES20.glUniform1i(uTex, 0);
         for (int r = 0; r < 8; r++) for (int f = 0; f < 8; f++) {
             boolean darkSquare = (f + r) % 2 == 0;
-            draw(squares, wx(f), 0, wz(r), 1f, WHITE, 0.10f, 16f, 1f, 0f, true,
-                    darkSquare ? darkTex : lightTex);
-            draw(bevelMesh, wx(f), 0, wz(r), 1f, new float[]{t[6],t[7],t[8]}, 0.08f, 12f, 1f, 0f, true, 0);
+            draw(squares, wx(f), 0, wz(r), 1f,
+                    texturesAvailable ? WHITE : (darkSquare
+                            ? new float[]{t[3],t[4],t[5]} : new float[]{t[0],t[1],t[2]}),
+                    0.10f, 16f, 1f, 0f, texturesAvailable, darkSquare ? darkTex : lightTex);
+            draw(bevelMesh, wx(f), 0, wz(r), 1f, new float[]{t[6],t[7],t[8]}, 0.08f, 12f, 1f, 0f, false, 0);
         }
 
         GLES20.glEnable(GLES20.GL_BLEND);
@@ -348,8 +413,10 @@ public class GlRenderer implements GLSurfaceView.Renderer {
         GLES20.glDepthMask(true);
 
         // Coordinates on the board edge (textures generated locally with Canvas).
-        for (int f = 0; f < 8; f++) draw(quad, wx(f), 0.016f, 4.62f, 0.46f, WHITE, 0f, 1f, 0.9f, 0f, true, fileLabels[f]);
-        for (int r = 0; r < 8; r++) draw(quad, -4.62f, 0.016f, wz(r), 0.46f, WHITE, 0f, 1f, 0.9f, 0f, true, rankLabels[r]);
+        if (texturesAvailable) {
+            for (int f = 0; f < 8; f++) draw(quad, wx(f), 0.016f, 4.62f, 0.46f, WHITE, 0f, 1f, 0.9f, 0f, true, fileLabels[f]);
+            for (int r = 0; r < 8; r++) draw(quad, -4.62f, 0.016f, wz(r), 0.46f, WHITE, 0f, 1f, 0.9f, 0f, true, rankLabels[r]);
+        }
 
         float prog = 0f;
         if (anim != null) {
