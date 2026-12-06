@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Royal Chess 3D — offline build script (no Gradle, no network).
-# Signing: supply KEYSTORE_PATH and KEYSTORE_PASS, or let the script create a
-# temporary local keystore with a random password. No password is stored here.
+# Signing: KEYSTORE_PASS is required and KEYSTORE_PATH defaults to ./debug.jks.
+# No password is stored here and no temporary key is ever generated.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -35,15 +35,21 @@ cp "$BUILD/base.apk" "$BUILD/unsigned.apk"
 ( cd "$BUILD/dex" && zip -q -X "$BUILD/unsigned.apk" classes.dex )
 
 echo "[6/6] sign"
-KS="${KEYSTORE_PATH:-}"
+# Release signing is strict: no random/temporary keys are ever generated here.
+# Supply the existing release keystore and its password via the environment.
+KS="${KEYSTORE_PATH:-$ROOT/debug.jks}"
 KSPASS="${KEYSTORE_PASS:-}"
-if [ -z "$KS" ] || [ -z "$KSPASS" ]; then
-  KS="$BUILD/local-debug.jks"
-  KSPASS="$(head -c 24 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')"
-  rm -f "$KS"
-  keytool -genkeypair -keystore "$KS" -storepass "$KSPASS" -keypass "$KSPASS" \
-    -alias royalchess -keyalg RSA -keysize 2048 -validity 10000 \
-    -dname "CN=RoyalChess3D, OU=Offline, O=RoyalChess, C=IR" >/dev/null 2>&1
+if [ -z "$KSPASS" ]; then
+  echo "ERROR: KEYSTORE_PASS is not set. Refusing to build an unsigned/temporary-key APK." >&2
+  exit 2
+fi
+if [ ! -f "$KS" ]; then
+  echo "ERROR: keystore not found at $KS. Provide KEYSTORE_PATH for the existing release key." >&2
+  exit 2
+fi
+if ! keytool -list -keystore "$KS" -storepass:env KEYSTORE_PASS -alias royalchess >/dev/null 2>&1; then
+  echo "ERROR: alias 'royalchess' is missing in $KS. Refusing to sign with a different key." >&2
+  exit 2
 fi
 apksigner sign --ks "$KS" --ks-pass pass:"$KSPASS" --key-pass pass:"$KSPASS" \
   --out "$OUT/RoyalChess3D.apk" "$BUILD/unsigned.apk"

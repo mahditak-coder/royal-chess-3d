@@ -35,7 +35,9 @@ ERROR: '=' cannot convert from 3-component vector to 4-component vector
 - مجوزها: فقط `VIBRATE`، بدون `INTERNET`
 - مسیر: `/storage/emulated/0/Download/RoyalChess3D-v1.1.2.apk`
 - حجم: ۱۱۹٬۵۰۶ بایت
-- SHA-256: `1f58c313f481628c9dc79d3971ab79292e34e16c6b10df4d8b23bb31c5351868`
+- SHA-256: `4eadea95125fe62c643bf82e326d2c8d20199e8332591b18c57891a804347040`
+- سیاست امضا در `build.sh`: بدون `KEYSTORE_PASS` و بدون وجود آلیاس `royalchess` در keystore،
+  ساخت با خطای واضح (exit=2) متوقف میشود و هیچ کلید تصادفی ساخته نمیشود.
 
 ## وضعیت
 - PASS: اصلاح Shader، کامپایل/link آفلاین، ساخت و امضای APK، تست JVM.
