@@ -39,6 +39,7 @@ public class ChessActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<String> sanHistory = new ArrayList<>();
     private final List<String> fenHistory = new ArrayList<>();
+    private String startFen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
     private int selected = -1;
     private int[] hints = new int[0];
     private boolean aiThinking = false, finished = false;
@@ -53,6 +54,28 @@ public class ChessActivity extends Activity {
     private boolean vsAI = true, humanWhite = true;
     private int clockMinutes = 5;
     private long whiteTime = 300000, blackTime = 300000, lastTick = 0;
+    private final Runnable clockRunnable = new Runnable() {
+        @Override public void run() {
+            if (!clockOn || finished) return;
+            long now = SystemClock.elapsedRealtime();
+            long dt = Math.max(0, now - lastTick);
+            lastTick = now;
+            if (!aiThinking) {
+                if (pos.whiteToMove) whiteTime -= dt; else blackTime -= dt;
+            }
+            if (whiteTime <= 0 || blackTime <= 0) {
+                whiteTime = Math.max(0, whiteTime);
+                blackTime = Math.max(0, blackTime);
+                finished = true;
+                play(sndEnd);
+                toast(t("زمان تمام شد", "Time out"));
+                refresh();
+                return;
+            }
+            updateClockText();
+            ui.postDelayed(this, 1000);
+        }
+    };
 
     private TextView statusText, infoText, clockText;
     private SoundPool soundPool;
@@ -344,10 +367,12 @@ public class ChessActivity extends Activity {
         pos.reset();
         vsAI = vs; this.humanWhite = humanWhite;
         sanHistory.clear(); fenHistory.clear();
+        startFen = pos.toFen();
+        fenHistory.add(startFen); // initial position is always the first snapshot
         selected = -1; hints = new int[0]; lastFrom = lastTo = -1;
         finished = false;
         whiteTime = blackTime = clockMinutes * 60000L;
-        lastTick = SystemClock.elapsedRealtime();
+        startClock();
         renderer.setPosition(pos);
         pushRendererState();
         refresh();
@@ -358,32 +383,51 @@ public class ChessActivity extends Activity {
     private void undo() {
         cancelAi();
         gameToken++;
-        if (fenHistory.isEmpty()) { Toast.makeText(this, t("حرکتی برای برگشت نیست", "Nothing to undo"), Toast.LENGTH_SHORT).show(); return; }
-        if (vsAI && fenHistory.size() >= 2) {
-            fenHistory.remove(fenHistory.size() - 1); sanHistory.remove(sanHistory.size() - 1);
+        if (sanHistory.isEmpty()) {
+            Toast.makeText(this, t("حرکتی برای برگشت نیست", "Nothing to undo"), Toast.LENGTH_SHORT).show();
+            return;
         }
-        String fen = fenHistory.remove(fenHistory.size() - 1);
-        sanHistory.remove(sanHistory.size() - 1);
-        pos.fromFen(fen);
+        // Against the AI one user action = two plies; undo the AI reply and the user move.
+        int plies = (vsAI && pos.whiteToMove == humanWhite) ? 2 : 1;
+        plies = Math.min(plies, sanHistory.size());
+        for (int i = 0; i < plies; i++) {
+            sanHistory.remove(sanHistory.size() - 1);
+            fenHistory.remove(fenHistory.size() - 1);
+        }
+        rebuildFromHistory();
         finished = false; selected = -1; hints = new int[0];
         recomputeLastMove();
-        pushRendererState(); refresh(); saveGame();
+        pushRendererState(); refresh(); saveGame(); startClock();
         if (vsAI && pos.whiteToMove != humanWhite) scheduleAi();
+    }
+
+    /** Rebuild the live position from the stored start FEN and SAN list.
+     *  This restores FEN, turn, hash history and repetition state consistently. */
+    private boolean rebuildFromHistory() {
+        try {
+            pos.fromFen(startFen);
+            fenHistory.clear();
+            fenHistory.add(startFen);
+            for (String san : sanHistory) {
+                Move m = pos.findBySan(san);
+                if (m == null) return false;
+                pos.makeMove(m);
+                fenHistory.add(pos.toFen());
+            }
+            return true;
+        } catch (Exception e) { return false; }
     }
     private void recomputeLastMove() {
         lastFrom = lastTo = -1;
-        // Reconstruct the last move by diffing the previous FEN (best effort for highlighting).
-        if (fenHistory.size() >= 1) {
+        if (fenHistory.size() >= 2) {
             Position prev = new Position();
-            prev.fromFen(fenHistory.get(fenHistory.size() - 1));
-            for (int s = 0; s < 128; s++) {
-                if (!Position.valid(s)) continue;
-                if (prev.board[s] != pos.board[s] && prev.board[s] != 0) lastFrom = s;
+            prev.fromFen(fenHistory.get(fenHistory.size() - 2));
+            for (int s = 0; s < 128 && lastFrom < 0; s++) {
+                if (Position.valid(s) && prev.board[s] != 0 && prev.board[s] != pos.board[s]) lastFrom = s;
             }
             if (lastFrom >= 0) {
                 for (int s = 0; s < 128; s++) {
-                    if (!Position.valid(s)) continue;
-                    if (prev.board[s] == 0 && pos.board[s] != 0) lastTo = s;
+                    if (Position.valid(s) && prev.board[s] == 0 && pos.board[s] != 0) { lastTo = s; break; }
                 }
             }
         }
@@ -396,23 +440,30 @@ public class ChessActivity extends Activity {
             joined.append(sanHistory.get(i));
         }
         getPrefs().edit().putString("saved_fen", pos.toFen())
+            .putString("saved_start_fen", startFen)
             .putString("saved_san", joined.toString())
-            .putBoolean("saved_vsAI", vsAI).putBoolean("saved_humanWhite", humanWhite).apply();
+            .putBoolean("saved_vsAI", vsAI).putBoolean("saved_humanWhite", humanWhite)
+            .putLong("white_time", whiteTime).putLong("black_time", blackTime)
+            .putBoolean("saved_finished", finished).apply();
     }
     private void loadGame() {
         try {
             cancelAi();
             gameToken++;
-            pos.fromFen(getPrefs().getString("saved_fen", ""));
             vsAI = getPrefs().getBoolean("saved_vsAI", true);
             humanWhite = getPrefs().getBoolean("saved_humanWhite", true);
+            startFen = getPrefs().getString("saved_start_fen", new Position().toFen());
             sanHistory.clear(); fenHistory.clear();
             String san = getPrefs().getString("saved_san", "");
             if (!san.trim().isEmpty()) for (String token : san.split(" ")) if (token.length() > 0) sanHistory.add(token);
-            fenHistory.add(pos.toFen());
-            finished = pos.result() != Position.Result.ONGOING;
+            if (!rebuildFromHistory()) throw new IllegalArgumentException("bad SAN history");
+            finished = getPrefs().getBoolean("saved_finished", false)
+                    || pos.result() != Position.Result.ONGOING;
             selected = -1; hints = new int[0]; lastFrom = lastTo = -1;
-            whiteTime = blackTime = clockMinutes * 60000L;
+            recomputeLastMove();
+            whiteTime = getPrefs().getLong("white_time", clockMinutes * 60000L);
+            blackTime = getPrefs().getLong("black_time", clockMinutes * 60000L);
+            startClock();
             pushRendererState(); refresh();
             if (!finished && vsAI && pos.whiteToMove != humanWhite) scheduleAi();
         } catch (Exception e) {
@@ -490,7 +541,7 @@ public class ChessActivity extends Activity {
             .setItems(actions, (d, w) -> {
                 if (w == 0) showPgnText(buildPgn());
                 else if (w == 1) showPgnImport();
-                else if (w == 2) { sanHistory.clear(); fenHistory.clear(); d.dismiss(); }
+                else if (w == 2) { d.dismiss(); resetGame(vsAI, humanWhite); }
                 else d.dismiss();
             }).show();
     }
@@ -523,26 +574,37 @@ public class ChessActivity extends Activity {
             .setView(et)
             .setPositiveButton(t("بارگذاری", "Load"), (d, w) -> {
                 try {
+                    // Validate everything on a throwaway board first. The live game
+                    // is not touched unless every single token is legal.
+                    String raw = et.getText().toString().replaceAll("\\[[^]]*]", " ");
+                    Position trial = new Position();
+                    List<String> parsed = new ArrayList<>();
+                    for (String token : raw.split("\\s+")) {
+                        if (token.matches("\\d+\\.|\\d+\\.\\.\\.|\\.\\.\\.")) continue;
+                        if (token.equals("*") || token.equals("1-0") || token.equals("0-1")
+                                || token.equals("1/2-1/2") || token.equals("{") || token.equals("}")) continue;
+                        if (token.startsWith("$")) continue; // NAG
+                        Move m = trial.findBySan(token);
+                        if (m == null) throw new IllegalArgumentException("bad SAN: " + token);
+                        parsed.add(trial.toSan(m));
+                        trial.makeMove(m);
+                    }
                     cancelAi();
                     gameToken++;
-                    pos.reset(); sanHistory.clear(); fenHistory.clear();
-                    String raw = et.getText().toString().replaceAll("\\[[^]]*]", " ");
-                    int ok = 0;
-                    for (String token : raw.split("\\s+")) {
-                        if (token.matches("\\d+\\.|\\.\\.\\.|\\d+\\.\\.\\.")) continue;
-                        if (token.equals("*") || token.equals("1-0") || token.equals("0-1") || token.equals("1/2-1/2")) continue;
-                        Move m = pos.findBySan(token);
-                        if (m == null) break;
-                        sanHistory.add(pos.toSan(m));
-                        pos.makeMove(m); ok++;
-                    }
-                    fenHistory.add(pos.toFen());
+                    startFen = new Position().toFen();
+                    sanHistory.clear(); sanHistory.addAll(parsed);
+                    rebuildFromHistory();
                     finished = pos.result() != Position.Result.ONGOING;
                     lastFrom = lastTo = -1; selected = -1; hints = new int[0];
+                    recomputeLastMove();
+                    whiteTime = blackTime = clockMinutes * 60000L;
+                    startClock();
                     pushRendererState(); refresh(); saveGame();
-                    toast(t("تعداد حرکت واردشده: ", "Moves imported: ") + ok);
+                    toast(t("تعداد حرکت واردشده: ", "Moves imported: ") + parsed.size());
                     if (!finished && vsAI && pos.whiteToMove != humanWhite) scheduleAi();
-                } catch (Exception ex) { toast(t("PGN معتبر نیست", "Invalid PGN")); resetGame(vsAI, humanWhite); }
+                } catch (Exception ex) {
+                    toast(t("PGN معتبر نیست؛ بازی فعلی تغییری نکرد", "Invalid PGN; current game unchanged"));
+                }
             }).setNegativeButton(t("لغو", "Cancel"), null).show();
     }
 
@@ -578,7 +640,7 @@ public class ChessActivity extends Activity {
             hintsOn = !hintsOn; saveSettings(); pushRendererState(); showSettings();
         }));
         box.addView(settingRow(t("ساعت شطرنج", "Chess clock"), clockOn ? clockMinutes + t(" دقیقه", " min") : t("خاموش", "Off"), v -> {
-            if (clockOn) { clockOn = false; }
+            if (clockOn) { clockOn = false; stopClock(); }
             else {
                 clockOn = true;
                 int[] choices = {3, 5, 10, 15};
@@ -624,28 +686,14 @@ public class ChessActivity extends Activity {
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
 
+    /** Exactly one clock loop exists: remove any pending callback before (re)starting. */
     private void startClock() {
+        ui.removeCallbacks(clockRunnable);
+        if (!clockOn || finished) return;
         lastTick = SystemClock.elapsedRealtime();
-        ui.postDelayed(new Runnable() {
-            @Override public void run() {
-                if (!clockOn || finished) return;
-                long now = SystemClock.elapsedRealtime();
-                long dt = now - lastTick; lastTick = now;
-                if (!aiThinking) {
-                    if (pos.whiteToMove) whiteTime -= dt; else blackTime -= dt;
-                }
-                if (whiteTime <= 0 || blackTime <= 0) {
-                    whiteTime = Math.max(0, whiteTime); blackTime = Math.max(0, blackTime);
-                    finished = true;
-                    toast(t("زمان تمام شد", "Time out"));
-                    refresh();
-                    return;
-                }
-                updateClockText();
-                ui.postDelayed(this, 1000);
-            }
-        }, 1000);
+        ui.postDelayed(clockRunnable, 1000);
     }
+    private void stopClock() { ui.removeCallbacks(clockRunnable); }
     private void updateClockText() {
         if (!clockOn) { clockText.setVisibility(View.GONE); return; }
         clockText.setVisibility(View.VISIBLE);
@@ -658,15 +706,17 @@ public class ChessActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
+        stopClock();
         saveGame();
         if (glView != null) glView.onPause();
     }
     @Override protected void onResume() {
         super.onResume();
         if (glView != null) glView.onResume();
-        if (clockOn) lastTick = SystemClock.elapsedRealtime();
+        if (clockOn) startClock();
     }
     @Override protected void onDestroy() {
+        stopClock();
         cancelAi();
         if (soundPool != null) { try { soundPool.release(); } catch (Throwable ignored) {} }
         super.onDestroy();

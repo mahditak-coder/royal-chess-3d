@@ -30,6 +30,8 @@ public class Position {
 
     private final ArrayList<Undo> undoStack = new ArrayList<>();
     private final ArrayList<Long> hashHistory = new ArrayList<>();
+    /** For each hash entry: true when the move leading to it was irreversible. */
+    private final ArrayList<Boolean> irreversibleFlags = new ArrayList<>();
     private long hash;
 
     private static final long[][][] ZOB = new long[2][7][128];
@@ -71,7 +73,10 @@ public class Position {
         fullmove = 1;
         undoStack.clear();
         hashHistory.clear();
+        irreversibleFlags.clear();
         hash = computeHash();
+        hashHistory.add(hash);
+        irreversibleFlags.add(false); // initial position is the first history entry
     }
 
     // ---------- square helpers ----------
@@ -128,6 +133,10 @@ public class Position {
         halfmove = parts.length > 4 ? Integer.parseInt(parts[4]) : 0;
         fullmove = parts.length > 5 ? Integer.parseInt(parts[5]) : 1;
         hash = computeHash();
+        hashHistory.clear();
+        irreversibleFlags.clear();
+        hashHistory.add(hash);
+        irreversibleFlags.add(false);
     }
 
     public String toFen() {
@@ -169,6 +178,7 @@ public class Position {
         p.fullmove = fullmove;
         p.hash = hash;
         p.hashHistory.addAll(hashHistory);
+        p.irreversibleFlags.addAll(irreversibleFlags);
         return p;
     }
 
@@ -412,12 +422,14 @@ public class Position {
         whiteToMove = !whiteToMove;
         hash = computeHash();
         hashHistory.add(hash);
+        irreversibleFlags.add(t == PAWN || u.captured != 0 || castling != u.castling);
         undoStack.add(u);
     }
 
     public void unmakeMove(Move m) {
         Undo u = undoStack.remove(undoStack.size() - 1);
         hashHistory.remove(hashHistory.size() - 1);
+        irreversibleFlags.remove(irreversibleFlags.size() - 1);
         board[m.from] = m.piece;
         board[m.to] = 0;
         board[u.capSq] = u.captured;
@@ -449,13 +461,20 @@ public class Position {
         return pawns == 0 && majors == 0 && minors <= 1;
     }
 
+    /**
+     * FIDE threefold: count occurrences of the exact position hash (side to move,
+     * castling rights and en-passant state included) since the last irreversible
+     * move. Reversible moves may be separated by other reversible moves.
+     */
     public int repetitionCount() {
-        int count = 1;
+        // hashHistory already contains the current hash as its last entry.
+        if (hashHistory.isEmpty()) return 1;
+        int count = 0;
         for (int i = hashHistory.size() - 1; i >= 0; i--) {
             if (hashHistory.get(i).longValue() == hash) count++;
-            else break;
+            if (i < irreversibleFlags.size() && Boolean.TRUE.equals(irreversibleFlags.get(i))) break;
         }
-        return count;
+        return Math.max(1, count);
     }
 
     public Result result() {

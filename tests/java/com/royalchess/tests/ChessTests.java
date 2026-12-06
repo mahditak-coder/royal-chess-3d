@@ -130,6 +130,66 @@ public class ChessTests {
         Position ill = new Position();
         check("illegal move rejected", ill.findByUci("e2e5") == null, "e2e5 must not be legal");
 
+        // --- v1.1: threefold repetition with separated reversible moves ---
+        Position rep = new Position();
+        String[] cycle = {"Nf3", "Nf6", "Ng1", "Ng8"};
+        for (int i = 0; i < 8; i++) {
+            Move m = rep.findBySan(cycle[i % 4]);
+            check("repetition move " + i, m != null, cycle[i % 4]);
+            if (m == null) break;
+            rep.makeMove(m);
+        }
+        check("threefold repetition", rep.repetitionCount() >= 3 && rep.result() == Position.Result.DRAW_THREEFOLD,
+                "count=" + rep.repetitionCount() + " result=" + rep.result());
+
+        Position rep2 = new Position();
+        for (int i = 0; i < 4; i++) rep2.makeMove(rep2.findBySan(cycle[i % 4]));
+        check("twofold is not a draw", rep2.repetitionCount() == 2 && rep2.result() == Position.Result.ONGOING,
+                "count=" + rep2.repetitionCount() + " result=" + rep2.result());
+
+        // Irreversible move resets the repetition window
+        Position irr = new Position();
+        for (String san : new String[]{"Nf3","Nf6","Ng1","Ng8"}) irr.makeMove(irr.findBySan(san));
+        int before = irr.repetitionCount();
+        irr.makeMove(irr.findBySan("e4"));
+        check("pawn move resets repetition", before == 2 && irr.repetitionCount() == 1,
+                "before=" + before + " after=" + irr.repetitionCount());
+
+        // Different castling rights must not be treated as the same position
+        Position rights = new Position();
+        rights.fromFen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1");
+        long full = rights.getHash();
+        rights.makeMove(rights.findByUci("h1h2"));
+        check("castling right changes hash", rights.getHash() != full, "hash changed");
+
+        // En-passant state is part of the position hash
+        Position epState = new Position();
+        epState.fromFen("4k3/8/8/3pP3/8/8/8/K7 w - d6 0 1");
+        long withEp = epState.getHash();
+        epState.fromFen("4k3/8/8/3pP3/8/8/8/K7 w - - 0 1");
+        check("en-passant state changes hash", epState.getHash() != withEp, "hash changed");
+
+        // make/unmake keeps hash history and flags consistent
+        Position um = new Position();
+        long startHash = um.getHash();
+        Move first = um.findBySan("e4");
+        um.makeMove(first);
+        Move second = um.findBySan("e5");
+        um.makeMove(second);
+        um.unmakeMove(second); um.unmakeMove(first);
+        check("unmake restores full state", um.getHash() == startHash
+                && um.repetitionCount() == 1 && um.toFen().equals("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"),
+                um.toFen());
+
+        // SAN replay from a saved start FEN + list (used by undo/resume/PGN)
+        Position replay = new Position();
+        replay.fromFen("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1");
+        String[] saved = {"e4", "e5", "Nf3", "Nc6", "Bb5"};
+        for (String san : saved) replay.makeMove(replay.findBySan(san));
+        Position fresh = new Position();
+        for (String san : saved) fresh.makeMove(fresh.findBySan(san));
+        check("SAN replay matches saved position", replay.toFen().equals(fresh.toFen()), replay.toFen());
+
         System.out.println("TOTAL passed=" + passed + " failed=" + failed);
         if (failed > 0) System.exit(1);
     }
